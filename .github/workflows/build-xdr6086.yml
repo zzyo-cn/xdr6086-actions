@@ -81,11 +81,11 @@ jobs:
           cd "$SRC_DIR"
           git log -1 --format='source commit: %H %cd %s'
 
-      - name: Patch partition layout for an-yun / hanwckf U-Boot (OEM 115M layout)
+      - name: Patch partition layout for an-yun U-Boot (fip 1.5M, ubi@0x500000 115M)
         run: |
           cd "$SRC_DIR"
-          python3 "$GITHUB_WORKSPACE/scripts/apply_hanwckf_layout.py" "$SRC_DIR"
-          grep -n -E 'label = "(bl2|config|factory|reserved|u-boot-env|fip|ubi)"|reg = <0x[0-9a-f]+ 0x[0-9a-f]+>;' \
+          python3 "$GITHUB_WORKSPACE/scripts/apply_anyun_layout.py" "$SRC_DIR"
+          grep -n -E 'label = "(bl2|config|factory|reserved|fip|ubi)"|reg = <0x[0-9a-f]+ 0x[0-9a-f]+>;' \
             target/linux/mediatek/dts/mt7986a-tplink-tl-xdr-common.dtsi | head -20
 
       - name: Update and install feeds
@@ -179,7 +179,7 @@ jobs:
 
             - Source: `${{ env.REPO_URL }}` @ `${{ env.REPO_BRANCH }}`
             - Build config: `configs/xdr6086.config`
-            - Partition layout: **OEM / hanwckf bl-mt798x 115M** (ubi@0x500000, 117760k) — for 暗云 / 不死 U-Boot (Reset failsafe WebUI)
+            - Partition layout: **暗云 / 不死 U-Boot layout** (fip 0x380000 1.5M, ubi@0x500000 115M, UBI volumes kernel/rootfs/rootfs_data) — matches `/proc/mtd` on the device under CatWrt
             - Commit: `${{ github.sha }}`
 
             Flash via the U-Boot Web failsafe (hold Reset while powering on, PC at 192.168.1.x, open http://192.168.1.1).

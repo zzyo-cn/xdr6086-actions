@@ -12,7 +12,7 @@
 xdr6086-actions/
 ├─ .github/workflows/build-xdr6086.yml   # 云编译工作流
 ├─ configs/xdr6086.config                # 单设备编译配置（基于官方 defconfig 裁剪）
-├─ scripts/apply_hanwckf_layout.py       # 把 DTS 分区表改成暗云/hanwckf U-Boot 的 115M 布局
+├─ scripts/apply_anyun_layout.py         # 把 DTS 分区表改成暗云/不死 U-Boot 的布局（fip 1.5M，ubi@0x500000 115M）
 └─ README.md
 ```
 
@@ -20,27 +20,25 @@ xdr6086-actions/
 
 XDR6086 上存在两套互不兼容的 U-Boot / 分区布局，固件必须和机器里的 U-Boot 配套：
 
-| | 暗云 / 不死 U-Boot（hanwckf bl-mt798x，OEM 115M 布局） | 官方 OpenWrt U-Boot（上游 120M 布局） |
+| 分区 | 暗云 / 不死 U-Boot（实测 CatWrt 下 `/proc/mtd`） | 上游 fork 默认（官方 OpenWrt 布局） |
 |---|---|---|
 | bl2 | 0x0，1M | 0x0，1M |
 | config | 0x100000，384K | 0x100000，384K |
-| factory | 0x160000，640K | 0x160000，384K |
-| reserved | 0x200000，1024K | 0x1c0000，1792K |
-| u-boot-env | 0x300000，512K | （在 UBI 内） |
-| fip | 0x380000，1536K | 0x380000，2M |
-| **ubi** | **0x500000，117760K（115M）** | **0x580000，120M** |
+| factory | 0x160000，384K | 0x160000，384K |
+| reserved | 0x1c0000，1792K | 0x1c0000，1792K |
+| fip | 0x380000，**1536K** | 0x380000，2M |
+| **ubi** | **0x500000，115M（117760K）** | **0x580000，120M** |
 
-- 上游 fork 的 XDR6086 DTS 用的是**官方 OpenWrt 布局**（ubi@0x580000），只能配官方 OpenWrt U-Boot，刷在暗云/不死 U-Boot 上会起不来（内核按 DTB 去 0x580000 找 UBI，而 U-Boot 把系统写在 0x500000）。
-- 本工作流在编译前会运行 `scripts/apply_hanwckf_layout.py`，把 `mt7986a-tplink-tl-xdr-common.dtsi` 的分区表改成暗云/hanwckf 的 115M 布局（ubi@0x500000），产物可直接在暗云/不死 U-Boot 的 Web failsafe 里刷入，**不需要动 bootloader**。
-- 原厂 TP-Link 固件需要原厂 bootloader 才能启动；换过 U-Boot 后不能直接刷官网固件回原厂，要回原厂需用刷机前备份的 `backup.img` 写回 `mtd0` 再进 TP 恢复模式（详见刷机前备份）。
-- 刷机前请确认自己机器里的 U-Boot 类型；若不确定，用 U-Boot Web 页面能否打开（能打开 = 暗云/不死系）来判断。
+- 上游 fork 的 XDR6086 DTS 用的是**官方 OpenWrt 布局**（ubi@0x580000），刷在暗云/不死 U-Boot 上起不来：U-Boot 把系统写进 0x500000 的 UBI 卷（kernel/rootfs/rootfs_data），内核却按 DTB 去 0x580000 挂 UBI，找不到根文件系统。
+- 本工作流在编译前运行 `scripts/apply_anyun_layout.py`，只改 `fip` 大小（2M→1.5M）和 `ubi` 节点（0x580000/120M→0x500000/115M），改完的分区表与设备上 CatWrt 的 `/proc/mtd` 完全一致；产物可直接在暗云 U-Boot 的 Web failsafe（Reset 上电 → 192.168.1.1）里刷入，**不需要动 bootloader**。
+- 原厂 TP-Link 固件需要原厂 bootloader 才能启动；换过 U-Boot 后不能直接刷官网固件回原厂，要回原厂需用刷机前备份的 `backup.img` 写回 `mtd0` 再进 TP 恢复模式。
 
 ## 工作流做了什么
 
 1. 释放磁盘空间，构建目录放在 `/mnt/build`（GitHub 托管 runner 只有 `/mnt` 空间足够 ~70GB）
 2. 安装编译依赖（逐包检查可用性，缺失的自动跳过）
 3. 浅克隆源码 `openwrt-24.10-6.6`
-4. 运行 `scripts/apply_hanwckf_layout.py`，把 XDR6086 DTS 分区表改为暗云/不死 U-Boot 的 OEM 115M 布局（ubi@0x500000）
+4. 运行 `scripts/apply_anyun_layout.py`，把 XDR6086 DTS 分区表改为暗云/不死 U-Boot 布局（fip 1.5M，ubi@0x500000 115M）
 5. `feeds update -a` / `feeds install -a`（带重试）
 6. 写入 `configs/xdr6086.config` → `make defconfig`，并校验只选中了 XDR6086
 7. 缓存 `dl/` 目录，`make download` 预下载
