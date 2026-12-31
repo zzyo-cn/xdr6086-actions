@@ -36,10 +36,12 @@ xdr6086-actions/
 
 | 文件 | 用途 |
 |---|---|
-| `immortalwrt-mediatek-mt7986-tplink_tl-xdr6086-squashfs-sysupgrade.bin` | 系统升级镜像（已是 ImmortalWrt 时用 sysupgrade；首次刷入方式请参照该机型安装说明） |
-| `immortalwrt-mediatek-mt7986-tplink_tl-xdr6086-bl31-uboot.fip` | BL31 + U-Boot FIP（救砖/更换 bootloader 用，谨慎操作） |
-| `config.buildinfo` | 本次编译实际生效的完整配置 |
+| `immortalwrt-mediatek-filogic-tplink_tl-xdr6086-squashfs-sysupgrade.bin` | 系统升级镜像（约 18.7 MB），在 ImmortalWrt / initramfs 环境下 `sysupgrade` 使用 |
+| `immortalwrt-mediatek-filogic-tplink_tl-xdr6086-initramfs-kernel.bin` | 内存启动镜像（约 17 MB），首次刷入时通过 U-Boot TFTP 引导进入临时系统，再执行 `sysupgrade` 写入 NAND |
+| `config.buildinfo` | 本次编译实际生效的配置 |
 | `sha256sums.txt` | 校验和 |
+
+说明：设备定义里的 `bl31-uboot.fip` 在默认配置下不会构建（未选中 `uboot-mediatek` 的对应变体），XDR6086 常规安装也不需要更换 bootloader，因此产物中只有上面两个镜像。
 
 默认登录：`http://192.168.6.1`，用户 `root`，密码为空。
 
