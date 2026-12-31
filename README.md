@@ -12,21 +12,42 @@
 xdr6086-actions/
 ├─ .github/workflows/build-xdr6086.yml   # 云编译工作流
 ├─ configs/xdr6086.config                # 单设备编译配置（基于官方 defconfig 裁剪）
+├─ scripts/apply_hanwckf_layout.py       # 把 DTS 分区表改成暗云/hanwckf U-Boot 的 115M 布局
 └─ README.md
 ```
+
+## 分区布局与 U-Boot 兼容性（重要）
+
+XDR6086 上存在两套互不兼容的 U-Boot / 分区布局，固件必须和机器里的 U-Boot 配套：
+
+| | 暗云 / 不死 U-Boot（hanwckf bl-mt798x，OEM 115M 布局） | 官方 OpenWrt U-Boot（上游 120M 布局） |
+|---|---|---|
+| bl2 | 0x0，1M | 0x0，1M |
+| config | 0x100000，384K | 0x100000，384K |
+| factory | 0x160000，640K | 0x160000，384K |
+| reserved | 0x200000，1024K | 0x1c0000，1792K |
+| u-boot-env | 0x300000，512K | （在 UBI 内） |
+| fip | 0x380000，1536K | 0x380000，2M |
+| **ubi** | **0x500000，117760K（115M）** | **0x580000，120M** |
+
+- 上游 fork 的 XDR6086 DTS 用的是**官方 OpenWrt 布局**（ubi@0x580000），只能配官方 OpenWrt U-Boot，刷在暗云/不死 U-Boot 上会起不来（内核按 DTB 去 0x580000 找 UBI，而 U-Boot 把系统写在 0x500000）。
+- 本工作流在编译前会运行 `scripts/apply_hanwckf_layout.py`，把 `mt7986a-tplink-tl-xdr-common.dtsi` 的分区表改成暗云/hanwckf 的 115M 布局（ubi@0x500000），产物可直接在暗云/不死 U-Boot 的 Web failsafe 里刷入，**不需要动 bootloader**。
+- 原厂 TP-Link 固件需要原厂 bootloader 才能启动；换过 U-Boot 后不能直接刷官网固件回原厂，要回原厂需用刷机前备份的 `backup.img` 写回 `mtd0` 再进 TP 恢复模式（详见刷机前备份）。
+- 刷机前请确认自己机器里的 U-Boot 类型；若不确定，用 U-Boot Web 页面能否打开（能打开 = 暗云/不死系）来判断。
 
 ## 工作流做了什么
 
 1. 释放磁盘空间，构建目录放在 `/mnt/build`（GitHub 托管 runner 只有 `/mnt` 空间足够 ~70GB）
 2. 安装编译依赖（逐包检查可用性，缺失的自动跳过）
 3. 浅克隆源码 `openwrt-24.10-6.6`
-4. `feeds update -a` / `feeds install -a`（带重试）
-5. 写入 `configs/xdr6086.config` → `make defconfig`，并校验只选中了 XDR6086
-6. 缓存 `dl/` 目录，`make download` 预下载
-7. `make -j$(nproc) V=s` 编译（日志写入 `build.log`，失败时输出末尾 150 行）
-8. 收集 `bin/targets` 下所有含 `xdr6086` 的产物 + `config.buildinfo` + `sha256sums.txt`
-9. 上传 artifact（保留 30 天）并发布 GitHub Release（免登录直接下载）
-10. 失败时上传 `build-log-tail.txt` 方便排查
+4. 运行 `scripts/apply_hanwckf_layout.py`，把 XDR6086 DTS 分区表改为暗云/不死 U-Boot 的 OEM 115M 布局（ubi@0x500000）
+5. `feeds update -a` / `feeds install -a`（带重试）
+6. 写入 `configs/xdr6086.config` → `make defconfig`，并校验只选中了 XDR6086
+7. 缓存 `dl/` 目录，`make download` 预下载
+8. `make -j$(nproc) V=s` 编译（日志写入 `build.log`，失败时输出末尾 150 行）
+9. 收集 `bin/targets` 下所有含 `xdr6086` 的产物 + `config.buildinfo` + `sha256sums.txt`
+10. 上传 artifact（保留 30 天）并发布 GitHub Release（免登录直接下载）
+11. 失败时上传 `build-log-tail.txt` 方便排查
 
 首次全量编译约需 2–4 小时（4 核 runner），之后有 `dl` 缓存会快一些。工作流超时设为 350 分钟。
 
@@ -36,8 +57,8 @@ xdr6086-actions/
 
 | 文件 | 用途 |
 |---|---|
-| `immortalwrt-mediatek-filogic-tplink_tl-xdr6086-squashfs-sysupgrade.bin` | 系统升级镜像（约 18.7 MB），在 ImmortalWrt / initramfs 环境下 `sysupgrade` 使用 |
-| `immortalwrt-mediatek-filogic-tplink_tl-xdr6086-initramfs-kernel.bin` | 内存启动镜像（约 17 MB），首次刷入时通过 U-Boot TFTP 引导进入临时系统，再执行 `sysupgrade` 写入 NAND |
+| `immortalwrt-mediatek-filogic-tplink_tl-xdr6086-squashfs-sysupgrade.bin` | 系统升级镜像（约 18.7 MB）。在暗云/不死 U-Boot 的 Web failsafe 页面直接上传刷入；已是 ImmortalWrt 时也可 `sysupgrade` |
+| `immortalwrt-mediatek-filogic-tplink_tl-xdr6086-initramfs-kernel.bin` | 内存启动镜像（约 17 MB），仅在使用官方 OpenWrt U-Boot + TFTP 恢复流程时才需要，暗云 U-Boot 下一般用不到 |
 | `config.buildinfo` | 本次编译实际生效的配置 |
 | `sha256sums.txt` | 校验和 |
 
