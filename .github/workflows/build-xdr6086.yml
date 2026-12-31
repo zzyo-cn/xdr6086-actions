@@ -1,0 +1,177 @@
+name: Build ImmortalWrt for TP-Link XDR6086
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-xdr6086.yml'
+      - 'configs/xdr6086.config'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-xdr6086
+  cancel-in-progress: false
+
+env:
+  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-mtwifi.git
+  REPO_BRANCH: openwrt-24.10-6.6
+  SRC_DIR: /mnt/build/xdr6086
+  DEVICE: tplink_tl-xdr6086
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space and prepare build directory
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/microsoft/msedge 2>/dev/null || true
+          sudo apt-get clean
+          sudo mkdir -p /mnt/build
+          sudo chown -R "$USER":"$USER" /mnt/build
+          df -h / /mnt
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          WANT="ack antlr3 asciidoc autoconf automake autopoint bc binutils bison \
+            build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+            ecj fastjar file flex g++ g++-multilib gawk gcc gcc-multilib gettext git \
+            gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libnl-3-dev libnl-genl-3-dev libnl-route-3-dev \
+            libpcap-dev libpython3-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev libz-dev lld llvm lrzsz genisoimage mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip \
+            python3-ply python3-docutils python3-pyelftools python3-setuptools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd"
+          PKGS=""
+          for p in $WANT; do
+            if apt-cache show "$p" >/dev/null 2>&1; then
+              PKGS="$PKGS $p"
+            else
+              echo "::warning::package $p not available on this runner, skipped"
+            fi
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $PKGS
+          df -h /
+
+      - name: Clone ImmortalWrt source
+        run: |
+          set -e
+          for i in 1 2 3; do
+            rm -rf "$SRC_DIR"
+            if git clone --depth 1 -b "$REPO_BRANCH" "$REPO_URL" "$SRC_DIR"; then
+              break
+            fi
+            echo "clone attempt $i failed, retrying..."
+            sleep 10
+          done
+          test -d "$SRC_DIR/.git"
+          cd "$SRC_DIR"
+          git log -1 --format='source commit: %H %cd %s'
+
+      - name: Update and install feeds
+        run: |
+          cd "$SRC_DIR"
+          ok=0
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a; then ok=1; break; fi
+            echo "feeds update attempt $i failed, retrying..."
+            sleep 10
+          done
+          test "$ok" = "1"
+          ./scripts/feeds install -a
+          ls feeds | head -30
+
+      - name: Load XDR6086 config
+        run: |
+          cd "$SRC_DIR"
+          cp "$GITHUB_WORKSPACE/configs/xdr6086.config" .config
+          make defconfig
+          echo "=== selected device ==="
+          grep -E "DEVICE_.*tplink_tl-xdr6086|CONFIG_TARGET_mediatek" .config
+          test "$(grep -c '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y' .config)" -eq 1
+
+      - name: Cache download directory
+        uses: actions/cache@v4
+        with:
+          path: /mnt/build/xdr6086/dl
+          key: dl-${{ env.REPO_BRANCH }}-${{ hashFiles('configs/xdr6086.config') }}
+          restore-keys: |
+            dl-${{ env.REPO_BRANCH }}-
+
+      - name: Download source packages
+        run: |
+          cd "$SRC_DIR"
+          make download -j"$(nproc)" V=s || make download -j1 V=s || echo "::warning::download step reported errors, build will retry what it needs"
+
+      - name: Build firmware
+        run: |
+          cd "$SRC_DIR"
+          set -o pipefail
+          make -j"$(nproc)" V=s 2>&1 | tee build.log || {
+            echo "::error::parallel build failed, see log tail below"
+            tail -n 150 build.log
+            exit 1
+          }
+
+      - name: Collect artifacts
+        if: success()
+        run: |
+          cd "$SRC_DIR"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          echo "=== files in bin/targets ==="
+          find bin/targets -type f | sort
+          find bin/targets -type f -name "*xdr6086*" -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
+          ls -l "$GITHUB_WORKSPACE/out"
+          test -n "$(ls -A "$GITHUB_WORKSPACE/out")"
+          # config used for this build
+          cp -v "$(find bin/targets -name 'config.buildinfo' | head -n1)" "$GITHUB_WORKSPACE/out/config.buildinfo" || true
+          cd "$GITHUB_WORKSPACE/out"
+          sha256sum $(ls | grep -v '^sha256sums.txt$') > sha256sums.txt
+          cat sha256sums.txt
+
+      - name: Upload build log tail on failure
+        if: failure()
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          if [ -f "$SRC_DIR/build.log" ]; then
+            tail -n 3000 "$SRC_DIR/build.log" > "$GITHUB_WORKSPACE/out/build-log-tail.txt"
+          else
+            echo "build.log not found" > "$GITHUB_WORKSPACE/out/build-log-tail.txt"
+          fi
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-xdr6086-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: xdr6086-build-${{ github.run_number }}
+          name: ImmortalWrt XDR6086 build ${{ github.run_number }}
+          body: |
+            ImmortalWrt firmware for **TP-Link TL-XDR6086** (MT7986A, mtwifi driver).
+
+            - Source: `${{ env.REPO_URL }}` @ `${{ env.REPO_BRANCH }}`
+            - Build config: `configs/xdr6086.config`
+            - Commit: `${{ github.sha }}`
+          files: out/*
+          fail_on_unmatched_files: true
